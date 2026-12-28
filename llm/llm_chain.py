@@ -34,6 +34,8 @@ def run_prompt_chain(code: str, ml_result: dict, user_id=None) -> dict:
 
     # 🛡️ Try to parse structured output — fallback to empty list if invalid
     try:
+        # Models often wrap JSON in ``` fences; keep only the array
+        diagnosis = diagnosis[diagnosis.index("["):diagnosis.rindex("]") + 1]
         parsed_diagnosis = json.loads(diagnosis)
         if not isinstance(parsed_diagnosis, list):
             raise ValueError("Diagnosis is not a JSON array")
@@ -45,7 +47,9 @@ def run_prompt_chain(code: str, ml_result: dict, user_id=None) -> dict:
     # 🛠️ Step 2: Fix Prompt
     errors_json=json.dumps(parsed_diagnosis, indent=2)
     prompt_2 = (
-        f"The following errors were found in the code:\n{errors_json}\n\n"
+        f"Here is the original code:\n{code}\n\n"
+        f"The following errors were found in it:\n{errors_json}\n\n"
+        "Change only what is needed to fix the errors. Keep all other values and names the same.\n"
         "Rewrite the complete corrected code, applying all fixes. Return the code inside triple backticks, with no other text."
     )
     try:
