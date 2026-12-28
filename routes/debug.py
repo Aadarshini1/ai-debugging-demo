@@ -100,7 +100,7 @@ def debug():
     fixed_code = match.group(1).strip() if match else ""
 
     # 6. Clean explanation
-    explanation_clean = combined_text.replace(match.group(0), '').strip() if match else combined_text.strip()
+    explanation_clean = explanation.strip()  # no raw JSON on screen
 
     # 7. Log chat
     chat = Chat(
