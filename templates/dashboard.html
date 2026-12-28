@@ -92,6 +92,12 @@
       run: "/run"
     };
 
+    // One request at a time, so results from two buttons never mix
+    const buttons = document.querySelectorAll('button[onclick^="sendCode"]');
+    buttons.forEach(b => b.disabled = true);
+    explanationBox.classList.remove("d-none");
+    explanationBox.textContent = "Working... this can take a few minutes.";
+
     try {
       const res = await fetch(endpointMap[action], {
         method: "POST",
@@ -100,6 +106,7 @@
       });
 
       const data = await res.json();
+      explanationBox.classList.add("d-none");
 
       // ML insights (if from /debug)
       if (action === 'debug' && (data.language || data.error_type)) {
@@ -141,6 +148,8 @@
     } catch (err) {
       explanationBox.classList.remove("d-none");
       explanationBox.innerHTML = `<strong>❌ Error:</strong><br>Server unreachable or failed to respond.`;
+    } finally {
+      buttons.forEach(b => b.disabled = false);
     }
   }
 
