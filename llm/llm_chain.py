@@ -1,96 +1,63 @@
 import json
-from llm.llm_client import query_llm
-from models.prompt_log_model import log_prompt_chain
 import logging
 import traceback
+from llm.llm_client import query_llm
+from models.prompt_log_model import log_prompt_chain
 
-logger=logging.getLogger(__name__)
+logger = logging.getLogger(__name__)
+
 
 def run_prompt_chain(code: str, ml_result: dict, user_id=None) -> dict:
     context = {
         "code": code,
         "language": ml_result.get("language", "Unknown"),
-        "error_type": ml_result.get("error_type", "Unknown")
+        "error_type": ml_result.get("error_type", "Unknown"),
     }
-    
-    logger.info(f"Starting LLM prompt chain with context: {user_id}")
-    logger.info(f"Context: {context}")
-
-    # 🧠 Step 1: Ask LLM to identify each error as a structured JSON object
     prompt_1 = (
-        f"The following code is written in {context['language']}:\n\n{context['code']}\n\n"
-        "Identify all errors. For each error, output a JSON object like:\n"
-        '{"line": <number>, "type": "<ErrorType>", "message": "<explanation>"}\n'
-        "Return a JSON array of such objects. Do not include any extra commentary."
+        "You are a careful code reviewer. Analyze this code in " + context["language"] + ".\n"
+        "Only report genuine, demonstrable bugs, syntax errors, or runtime errors. Do not invent issues.\n"
+        "If the code appears correct, return an empty JSON array. Return ONLY a JSON array, each item having "
+        "line (integer), type (string), and message (string).\n\nCode:\n" + code
     )
-    
     try:
-        logger.info("📤 Sending diagnosis prompt to LLM")
-        diagnosis = query_llm(prompt_1)
-    except Exception as e:
-        diagnosis = "❌ LLM Error: Diagnosis request failed"
-        logger.error("🚨 Diagnosis prompt failed")
-        logger.error(traceback.format_exc())
-
-    # 🛡️ Try to parse structured output — fallback to empty list if invalid
-    try:
-        # Models often wrap JSON in ``` fences; keep only the array
-        diagnosis = diagnosis[diagnosis.index("["):diagnosis.rindex("]") + 1]
-        parsed_diagnosis = json.loads(diagnosis)
+        diagnosis_raw = query_llm(prompt_1)
+        start, end = diagnosis_raw.find("["), diagnosis_raw.rfind("]")
+        parsed_diagnosis = json.loads(diagnosis_raw[start:end + 1]) if start >= 0 and end >= start else []
         if not isinstance(parsed_diagnosis, list):
-            raise ValueError("Diagnosis is not a JSON array")
+            parsed_diagnosis = []
     except Exception:
         parsed_diagnosis = []
-        diagnosis = "❌ LLM failed to return valid JSON diagnosis."
-        logger.warning("⚠️ Diagnosis parsing failed")
+        diagnosis_raw = "[]"
+        logger.warning("Diagnosis response could not be parsed", exc_info=True)
 
-    # 🛠️ Step 2: Fix Prompt
-    errors_json=json.dumps(parsed_diagnosis, indent=2)
-    prompt_2 = (
-        f"Here is the original code:\n{code}\n\n"
-        f"The following errors were found in it:\n{errors_json}\n\n"
-        "Change only what is needed to fix the errors. Keep all other values and names the same.\n"
-        "Rewrite the complete corrected code, applying all fixes. Return the code inside triple backticks, with no other text."
-    )
-    try:
-        logger.info("📤 Sending fix prompt to LLM")
-        fix = query_llm(prompt_2)
-    except Exception as e:
-        fix = "❌ LLM Error: Code fix request failed"
-        logger.error("🚨 Fix prompt failed")
-        logger.error(traceback.format_exc())
+    if not parsed_diagnosis:
+        fix = f"```{context['language'].lower() if context['language'] != 'Unknown' else ''}\n{code}\n```"
+        explanation = "No clear errors were identified. The original code is preserved; please verify its behavior with your expected inputs."
+    else:
+        prompt_2 = (
+            "Fix only the genuine issues listed below in the original code. Keep names, structure, and unrelated lines unchanged. "
+            "Return the complete corrected code in one fenced code block and no commentary.\n\nOriginal code:\n"
+            + code + "\n\nDiagnosis JSON:\n" + json.dumps(parsed_diagnosis, indent=2)
+        )
+        try:
+            fix = query_llm(prompt_2)
+        except Exception:
+            fix = f"```\n{code}\n```"
+            logger.error("Fix request failed", exc_info=True)
+        prompt_3 = (
+            "Explain briefly, in beginner-friendly language, each correction made. Do not repeat the code. "
+            "If no correction is visible, say so.\n\nOriginal code:\n" + code + "\n\nProposed corrected code:\n" + fix
+        )
+        try:
+            explanation = query_llm(prompt_3)
+        except Exception:
+            explanation = "The explanation service did not respond. Review the corrected code and diagnosis above."
+            logger.error("Explanation request failed", exc_info=True)
 
-    
-    # 💬 Step 3: Request explanation of the fix
-    prompt_3 = (
-        f"{fix}\nExplain how these changes resolved the listed errors."
-    )
-    try:
-        logger.info("📤 Sending explanation prompt to LLM")
-        explanation = query_llm(prompt_3)
-    except Exception as e:
-        explanation = "❌ LLM Error: Explanation request failed"
-        logger.error("🚨 Explanation prompt failed")
-        logger.error(traceback.format_exc())
-
-    # 📦 Final response structure
-    response_chain = {
-        "diagnosis": diagnosis,
-        "diagnosis_json": parsed_diagnosis,
-        "fix": fix,
-        "explanation": explanation
-    }
-
-    # 🗂️ Optional logging for fine-tuning pipeline
+    response_chain = {"diagnosis": json.dumps(parsed_diagnosis), "diagnosis_json": parsed_diagnosis, "fix": fix, "explanation": explanation}
     if user_id:
         try:
-            log_prompt_chain(
-                user_id=user_id,
-                context=context,
-                prompts=[prompt_1, prompt_2, prompt_3],
-                responses=response_chain
-            )
-        except Exception as e:
-            print(f"⚠️ Failed to log prompt chain: {e}")
-
+            log_prompt_chain(user_id=user_id, context=context, prompts=[prompt_1], responses=response_chain)
+        except Exception:
+            logger.warning("Prompt-chain logging failed", exc_info=True)
     return response_chain
