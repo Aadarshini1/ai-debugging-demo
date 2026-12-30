@@ -1,51 +1,21 @@
-import os
-import joblib
+import re
 
-current_dir = os.path.dirname(os.path.abspath(__file__))
-model_path = os.path.join(current_dir, "random_forest_model.pkl")
-
-try:
-    model = joblib.load(model_path)
-    print("✅ Model loaded from:", model_path)
-except Exception as e:
-    raise RuntimeError(f"❌ Failed to load model: {e}")
 
 def predict_language_and_error(code: str) -> dict:
-    """
-    Predicts language and error type using the unified model.
-    Expected label format: 'Python_SyntaxError', 'C_MemoryError', etc.
-    """
-    feature_dict = extract_features(code)
-    feature_vector = list(feature_dict.values())  # ✅ Convert to list of values
+    """Provide a lightweight language hint without loading a serialized model.
 
-    try:
-        raw_label = model.predict([feature_vector])[0]  # Output like 'Python_SyntaxError'
-        language, error_type = raw_label.split("_", maxsplit=1)
-    except Exception as e:
+    Error diagnosis is delegated to the LLM; this heuristic intentionally does
+    not claim to predict a specific error type.
+    """
+    text = code or ""
+    if re.search(r"\b(def|print\s*\(|elif|import\s+\w+)\b", text):
+        language = "Python"
+    elif "System.out.println" in text or re.search(r"\b(public\s+class|public\s+static\s+void\s+main)\b", text):
+        language = "Java"
+    elif "#include" in text or re.search(r"\b(cout|std::|int\s+main\s*\()", text):
+        language = "C++"
+    elif re.search(r"\b(function|const|let|console\.log)\b", text):
+        language = "JavaScript"
+    else:
         language = "Unknown"
-        error_type = f"Prediction error: {str(e)}"
-
-    return {
-        "language": language,
-        "error_type": error_type
-    }
-
-def extract_features(code: str) -> dict:
-    """
-    Converts raw code string into a structured feature dict.
-    These features should match what your model was trained on.
-    """
-    return {
-        "length": len(code),
-        "num_lines": code.count("\n"),
-        "num_semicolons": code.count(";"),
-        "has_print": int(any(kw in code for kw in ["print", "System.out.println", "cout"])),
-        "has_loop": int(any(kw in code for kw in ["for", "while"])),
-        "has_main": int("main" in code),
-        "has_def": int("def" in code),
-        "has_public": int("public" in code),
-        "has_class": int(any(kw in code for kw in ["class", "struct"])),
-        "has_function_kw": int(any(kw in code for kw in ["def", "func", "function"])),
-        "has_error_kw": int(any(kw in code for kw in ["try", "catch", "except"])),
-        "uses_curly_braces": int("{" in code or "}" in code)
-    }
+    return {"language": language, "error_type": "LLM analysis"}
