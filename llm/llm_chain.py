@@ -1,6 +1,6 @@
+import ast
 import json
 import logging
-import traceback
 from llm.llm_client import query_llm
 from models.prompt_log_model import log_prompt_chain
 
@@ -13,6 +13,56 @@ def run_prompt_chain(code: str, ml_result: dict, user_id=None) -> dict:
         "language": ml_result.get("language", "Unknown"),
         "error_type": ml_result.get("error_type", "Unknown"),
     }
+
+    # Python syntax validation is deterministic. Never ask an LLM to diagnose
+    # valid Python syntax, because it can hallucinate errors such as missing colons.
+    if context["language"] == "Python":
+        try:
+            ast.parse(code)
+            parsed_diagnosis = []
+            fix = f"```python\n{code}\n```"
+            explanation = (
+                "No Python syntax errors were found. The original code is preserved. "
+                "This check does not execute the code, so runtime behavior still depends on its inputs."
+            )
+            response_chain = {
+                "diagnosis": "[]",
+                "diagnosis_json": parsed_diagnosis,
+                "fix": fix,
+                "explanation": explanation,
+            }
+            if user_id:
+                try:
+                    log_prompt_chain(user_id=user_id, context=context, prompts=[], responses=response_chain)
+                except Exception:
+                    logger.warning("Prompt-chain logging failed", exc_info=True)
+            return response_chain
+        except SyntaxError as syntax_error:
+            # Provide the parser's concrete error instead of a speculative LLM diagnosis.
+            parsed_diagnosis = [{
+                "line": syntax_error.lineno or 1,
+                "type": "SyntaxError",
+                "message": syntax_error.msg,
+            }]
+            fix = f"```python\n{code}\n```"
+            explanation = (
+                f"Python's syntax parser found an issue on line {syntax_error.lineno or 1}: "
+                f"{syntax_error.msg}. The code is preserved because an automatic correction "
+                "could change its intended behavior."
+            )
+            response_chain = {
+                "diagnosis": json.dumps(parsed_diagnosis),
+                "diagnosis_json": parsed_diagnosis,
+                "fix": fix,
+                "explanation": explanation,
+            }
+            if user_id:
+                try:
+                    log_prompt_chain(user_id=user_id, context=context, prompts=[], responses=response_chain)
+                except Exception:
+                    logger.warning("Prompt-chain logging failed", exc_info=True)
+            return response_chain
+
     prompt_1 = (
         "You are a careful code reviewer. Analyze this code in " + context["language"] + ".\n"
         "Only report genuine, demonstrable bugs, syntax errors, or runtime errors. Do not invent issues.\n"
@@ -31,7 +81,8 @@ def run_prompt_chain(code: str, ml_result: dict, user_id=None) -> dict:
         logger.warning("Diagnosis response could not be parsed", exc_info=True)
 
     if not parsed_diagnosis:
-        fix = f"```{context['language'].lower() if context['language'] != 'Unknown' else ''}\n{code}\n```"
+        lang_tag = context["language"].lower() if context["language"] != "Unknown" else ""
+        fix = f"```{lang_tag}\n{code}\n```"
         explanation = "No clear errors were identified. The original code is preserved; please verify its behavior with your expected inputs."
     else:
         prompt_2 = (
@@ -42,7 +93,8 @@ def run_prompt_chain(code: str, ml_result: dict, user_id=None) -> dict:
         try:
             fix = query_llm(prompt_2)
         except Exception:
-            fix = f"```\n{code}\n```"
+            lang_tag = context["language"].lower() if context["language"] != "Unknown" else ""
+            fix = f"```{lang_tag}\n{code}\n```"
             logger.error("Fix request failed", exc_info=True)
         prompt_3 = (
             "Explain briefly, in beginner-friendly language, each correction made. Do not repeat the code. "
